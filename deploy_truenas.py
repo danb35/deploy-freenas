@@ -24,6 +24,7 @@ import logging
 import re
 import sys
 import requests
+import urllib3
 import copy
 from datetime import datetime, timedelta
 from truenas_api_client import Client
@@ -70,6 +71,9 @@ API_KEY = deploy.get('api_key')
 PROTOCOL = deploy.get('protocol', "ws")
 CONNECT_HOST = deploy.get('connect_host', "localhost")
 VERIFY_SSL = deploy.getboolean('verify_ssl', fallback=True)
+if not VERIFY_SSL:
+    # Certificate verification was disabled on purpose; don't flood the log
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 PRIVATEKEY_PATH = deploy.get('privkey_path')
 FULLCHAIN_PATH = deploy.get('fullchain_path')
 UI_CERTIFICATE_ENABLED = deploy.getboolean('ui_certificate_enabled', fallback=True)
@@ -141,15 +145,23 @@ else:
     sys.exit(1)
 
 # Determine API path
-# If valid JSON data is received from http://CONNECT_HOST/api/versions, the system is
-# at least TrueNAS 25.04, and thus the API endpoint is ws/wss://CONNECT_HOST/api/current.
+# If valid JSON data is received from /api/versions, the system is at least
+# TrueNAS 25.04, and thus the API endpoint is ws/wss://CONNECT_HOST/api/current.
 # Otherwise, it's presumed to be an earlier version and the endpoint is
 # ws/wss://CONNECT_HOST/websocket
+# The probe uses the same transport as the API connection: HTTPS on connect_port
+# (honouring verify_ssl) for wss, plain HTTP on connect_port_http for ws.
 valid_versions = []
 invalid_response = False
 
+if PROTOCOL == "wss":
+    versions_url = f"https://{CONNECT_HOST}{CONNECT_PORT}/api/versions"
+else:
+    versions_url = f"http://{CONNECT_HOST}{CONNECT_PORT_HTTP}/api/versions"
+
 try:
-    response = requests.get(f"http://{CONNECT_HOST}{CONNECT_PORT_HTTP}/api/versions", timeout=10)
+    logger.debug(f"Probing API versions at {versions_url}")
+    response = requests.get(versions_url, timeout=10, verify=VERIFY_SSL)
     response.raise_for_status()
 
     data = response.json()
@@ -162,7 +174,8 @@ try:
 
 except Exception as e:
     invalid_response = True
-    logger.debug(f"❌ Failed to retrieve or parse the response: {e}")
+    logger.warning(f"⚠️ API version detection failed, falling back to legacy /websocket endpoint "
+                   f"(expected before TrueNAS 25.04): {e}")
 
 if invalid_response==True:
     API_PATH="/websocket"
