@@ -272,6 +272,7 @@ with Client(
                     logger.error(f"Failed to update {app['id']}: {e}")
 
             elif app['id'] in APPS_ALSO_RESTART:
+                 logger.info("Also restarting application %r.", app['id'])
 
                 # Stopping seems to be a no-op if the app is already stopped
                 job_stop = c.call("app.stop", app["id"], job='RETURN')
