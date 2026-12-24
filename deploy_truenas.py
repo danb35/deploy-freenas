@@ -76,11 +76,18 @@ UI_CERTIFICATE_ENABLED = deploy.getboolean('ui_certificate_enabled', fallback=Tr
 FTP_ENABLED = deploy.getboolean('ftp_enabled', fallback=False)
 APPS_ENABLED = deploy.getboolean('apps_enabled', fallback=False)
 APPS_ONLY_MATCHING_SAN = deploy.getboolean('apps_only_matching_san', fallback=False)
+APPS_ALSO_RESTART = deploy.get('apps_also_restart')
 DELETE_OLD_CERTS = deploy.getboolean('delete_old_certs', fallback=False)
 CERT_BASE_NAME = deploy.get('cert_base_name', 'letsencrypt')
 now = datetime.now()
 cert_name = CERT_BASE_NAME + "-%s-%s-%s-%s" %(now.year, now.strftime('%m'), now.strftime('%d'), ''.join(c for c in now.strftime('%X') if
 c.isdigit()))
+
+# Sanitize the list of apps to also restart
+if APPS_ALSO_RESTART is None:
+    APPS_ALSO_RESTART = set()
+else:
+    APPS_ALSO_RESTART = set(map(str.strip, APPS_ALSO_RESTART.split(',')))
 
 # Validate that API_KEY is set and contains at least 66 characters.  Keys may be
 # longer if at least 10 keys have been issued by the target system.
@@ -171,6 +178,20 @@ else:
     API_PATH="/api/current"
     logger.debug(f"API path is {API_PATH}")
 
+def wait_for_job(job, c, app, name):
+    # Ugly access to protected attributes. Is there a better way?
+    with job.client._jobs_lock:
+        cjob = job.client._jobs[job.job_id]
+    for _ in range(120):
+        state = cjob['state']
+        logger.debug("Waiting for job %r for app %r. State: %r", name, app["id"], state)
+        if state in ('SUCCESS', 'FAILED', 'ABORTED'):
+            return state
+        c.ping()
+        job.event.wait(5.0)
+    logger.error("Giving up waiting for job %r of %r.", name, app["id"])
+    return None
+
 # 
 # Connect to API
 # 
@@ -243,28 +264,35 @@ with Client(
                     values = {"network": new_config}
 
                     job = c.call("app.update", app["id"], {"values": values}, job='RETURN')
-                    # Ugly access to protected attributes. Is there a better way?
-                    with job.client._jobs_lock:
-                        cjob = job.client._jobs[job.job_id]
-                    for i in range(120):
-                        state = cjob['state']
-                        logger.debug(f"Waiting for update of {app['id']}. State: "+state)
-                        if state in ('SUCCESS', 'FAILED', 'ABORTED'):
-                            break
-                        c.ping()
-                        job.event.wait(5.0)
-                    else:
-                        logger.error(f"Giving up waiting for update of {app['id']}.")
+                    wait_for_job(job, c, app, "update")
                     result = job.result()
                     logger.debug(result)
                     logger.info(f"App {app['id']} updated to {cert_name}")
                 except Exception as e:
                     logger.error(f"Failed to update {app['id']}: {e}")
+
+            elif app['id'] in APPS_ALSO_RESTART:
+                 logger.info("Also restarting application %r.", app['id'])
+
+                # Stopping seems to be a no-op if the app is already stopped
+                job_stop = c.call("app.stop", app["id"], job='RETURN')
+                state = wait_for_job(job_stop, c, app, "stop")
+                if state != "SUCCESS":
+                    logger.error("Unable to stop app %r.", app['id'])
+                    continue
+
+                job_start = c.call("app.start", app["id"], job='RETURN')
+                state = wait_for_job(job_start, c, app, "start")
+                if state != "SUCCESS":
+                    logger.error("Unable to start app %r.", app['id'])
+
             else:
                 logger.info(f"App {app['id']} not updated.")
     else:
         logger.info("Not setting app certificates because apps_enabled is false.")
-            
+        if len(APPS_ALSO_RESTART) > 0:
+            logger.debug("There were %r apps listed in 'apps_also_restart'.", len(APPS_ALSO_RESTART))
+
     if DELETE_OLD_CERTS==True:
         # Delete old certs.  Any existing certs whose name start with CERT_BASE_NAME
         # that aren't what we just uploaded are deleted.  Certs with different names
