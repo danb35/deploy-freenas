@@ -27,6 +27,7 @@ import requests
 import urllib3
 import copy
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
 from truenas_api_client import Client
 from OpenSSL import crypto
 
@@ -145,44 +146,47 @@ else:
     sys.exit(1)
 
 # Determine API path
-# If valid JSON data is received from /api/versions, the system is at least
-# TrueNAS 25.04, and thus the API endpoint is ws/wss://CONNECT_HOST/api/current.
-# Otherwise, it's presumed to be an earlier version and the endpoint is
-# ws/wss://CONNECT_HOST/websocket
+# TrueNAS 25.04 and later return a JSON list of versions from /api/versions, and the
+# API endpoint is ws/wss://CONNECT_HOST/api/current.
+# Earlier versions don't have /api/versions; their web server redirects unknown paths
+# to the web UI at /ui/.  For those the endpoint is ws/wss://CONNECT_HOST/websocket.
+# Anything else (TLS or connection error, 403, 502, etc.) says nothing about the
+# version, so stop rather than guess.
 # The probe uses the same transport as the API connection: HTTPS on connect_port
 # (honouring verify_ssl) for wss, plain HTTP on connect_port_http for ws.
-valid_versions = []
-invalid_response = False
-
 if PROTOCOL == "wss":
     versions_url = f"https://{CONNECT_HOST}{CONNECT_PORT}/api/versions"
 else:
     versions_url = f"http://{CONNECT_HOST}{CONNECT_PORT_HTTP}/api/versions"
 
-try:
-    logger.debug(f"Probing API versions at {versions_url}")
-    response = requests.get(versions_url, timeout=10, verify=VERIFY_SSL)
+def detect_api_path(url):
+    """Return the API path for the target system, or raise if it can't be determined."""
+    logger.debug(f"Probing API versions at {url}")
+    response = requests.get(url, timeout=10, verify=VERIFY_SSL)
+
+    # Check this before the status: only the redirect matters, not the UI page itself
+    redirected_to_ui = bool(response.history) and \
+        (urlsplit(response.url).path + "/").startswith("/ui/")
+    if redirected_to_ui or response.status_code == 404:
+        logger.info("No /api/versions on this system; using the API for TrueNAS 24.10 and earlier.")
+        return "/websocket"
+
     response.raise_for_status()
-
     data = response.json()
-    if isinstance(data, list) and all(isinstance(v, str) and v.startswith("v") for v in data):
-        valid_versions = data
-        logger.debug(f"✅ Valid versions received: {valid_versions}")
-    else:
-        invalid_response = True
-        logger.debug(f"⚠️ Unexpected response structure: {data}")
+    if not (isinstance(data, list) and all(isinstance(v, str) and v.startswith("v") for v in data)):
+        raise ValueError(f"unexpected response: {data}")
+    logger.debug(f"✅ Valid versions received: {data}")
+    return "/api/current"
 
+try:
+    API_PATH = detect_api_path(versions_url)
 except Exception as e:
-    invalid_response = True
-    logger.warning(f"⚠️ API version detection failed, falling back to legacy /websocket endpoint "
-                   f"(expected before TrueNAS 25.04): {e}")
-
-if invalid_response==True:
-    API_PATH="/websocket"
-    logger.debug(f"API path is {API_PATH}")
-else:
-    API_PATH="/api/current"
-    logger.debug(f"API path is {API_PATH}")
+    logger.critical(f"❌ Could not determine the API version from {versions_url}: {e}")
+    if isinstance(e, requests.exceptions.SSLError):
+        logger.critical("The certificate could not be verified. If it was issued by a private CA, set the "
+                        "REQUESTS_CA_BUNDLE environment variable to your CA bundle.")
+    sys.exit(1)
+logger.debug(f"API path is {API_PATH}")
 
 # 
 # Connect to API
