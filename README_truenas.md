@@ -83,6 +83,8 @@ Then run the script, specifying the label name, e.g., `deploy_truenas.py nas02`.
 
 Once you've prepared `deploy_config`, you can run `deploy_truenas.py`.  The intended use is that it would be called by your ACME client after issuing a certificate.  With acme.sh, for example, you'd add `--reloadcmd "/path/to/deploy_truenas.py"` to your command.
 
+The script exits with a non-zero status if anything fails, including updating the UI, FTP, or app certificates or deleting old certificates.  If one of those steps fails, the remaining steps still run.
+
 There is an optional paramter, `-c` or `--config`, that lets you specify the path to your configuration file. By default the script will try to use `deploy_config` in the script working directoy:
 
 ```
