@@ -39,6 +39,13 @@ api_key = YourNewlyGeneratedAPIKey#@#$*
 # or apps without a certificate configured, will not be adjusted.
 # apps_enabled = true
 
+# Comma separated list of app names that should also be restarted when the 
+# certificate is updated. This can be useful if the apps use the certificates
+# in a different way than via the app configuration, e.g. directly via a mounted
+# dataset. By default, no additional apps are restarted. This is ignored if
+# apps_enabled is false.
+# apps_also_restart = 
+
 # Certificates will be given a name with a timestamp, by default it will be
 # letsencrypt-yyyy-mm-dd-hhmmss.  You can change the first part if you like.
 # cert_base_name = something_else
