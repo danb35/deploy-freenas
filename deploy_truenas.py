@@ -192,6 +192,10 @@ logger.debug(f"API path is {API_PATH}")
 # Connect to API
 # 
 
+# Steps that failed after the certificate was imported.  Later steps still run, but
+# the script exits with an error so the calling ACME client knows something failed.
+failures = []
+
 with Client(
     uri=f"{PROTOCOL}://{CONNECT_HOST}{CONNECT_PORT}{API_PATH}",
     verify_ssl=VERIFY_SSL
@@ -219,6 +223,7 @@ with Client(
             logger.info(f"UI certificate updated to {cert_name}")
         except Exception as e:
             logger.error(f"Failed to update UI certificate: {e}")
+            failures.append("UI certificate")
     else:
         logger.info("Not setting UI cert because ui_certificate_enabled is false.")
   
@@ -231,6 +236,7 @@ with Client(
             logger.info(f"FTP cert updated to {cert_name}")
         except Exception as e:
             logger.error(f"Failed to update FTP certificate: {e}")
+            failures.append("FTP certificate")
     else:
         logger.info("Not setting FTP cert because ftp_enabled is false.")
     
@@ -277,6 +283,7 @@ with Client(
                     logger.info(f"App {app['id']} updated to {cert_name}")
                 except Exception as e:
                     logger.error(f"Failed to update {app['id']}: {e}")
+                    failures.append(f"app {app['id']}")
             else:
                 logger.info(f"App {app['id']} not updated.")
     else:
@@ -296,6 +303,7 @@ with Client(
                     c.call("certificate.delete", cert['id'], job=True)
                 except Exception as e:
                     logger.error(f"Deleting cert {name} failed: {e}")
+                    failures.append(f"deleting cert {name}")
             else:
                 logger.info(f"Not deleting cert {name}")
     else:
@@ -304,5 +312,9 @@ with Client(
     # Restart the UI
     c.call("system.general.ui_restart")
     logger.info("Restarting web UI.")
+
+if failures:
+    logger.critical(f"deploy_truenas finished with errors: {', '.join(failures)}")
+    sys.exit(1)
 
 logger.info("deploy_truenas finished.")
